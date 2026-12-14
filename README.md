@@ -14,13 +14,31 @@ The panel has two views that share the same live data and switch in place:
   temperatures, utilization bars, frequency, memory, load, GPU temperature,
   power, VRAM, clocks, P-state, fan speed, other sensors and a temperature
   sparkline.
-- **Summary view** — a one-line title bar: `CPU 77°C · GPU 81°C · 44%`. Useful
-  when the panel would cover chat content or when you only need the headline
-  numbers.
+- **Summary view** — a one-line title bar: `CPU 77°C · GPU 81°C · 44%`, or the
+  selected metric's values such as `CPU 12% · GPU 63%`. Useful when the panel
+  would cover chat content or when you only need the headline numbers.
 
 Use the chevron in the title bar to switch. The choice is stored in
 `localStorage['dsh.hw-monitor.collapsed']`, so it survives a page reload.
 Dragging, polling and refresh interval are shared by both views.
+
+## Primary metric switch
+
+The panel view carries a three-way switch at the top — **Temp / Load / Memory**
+— that decides which reading is the headline everywhere in the panel:
+
+- the large per-section number, its unit and its warning color;
+- the thin progress bar under it;
+- the trend sparkline (the same history is recorded for all three metrics, so
+  switching is instant and needs no new samples);
+- the collapsed summary line.
+
+Per-core temperature chips only render in **Temp** mode, where they belong.
+The choice is stored in `localStorage['dsh.hw-monitor.mode']`.
+
+Thresholds: temperature turns amber at 75 °C and red at 90 °C for the CPU
+(75/85 °C for the GPU); load turns amber at 70 % and red at 90 %; memory turns
+amber at 80 % and red at 95 %.
 
 ## Parts
 

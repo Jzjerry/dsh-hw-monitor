@@ -132,6 +132,11 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: SNAPSHOT_PATH,
+    // DSH 0.3+ defaults a route to `required` authentication. This route is
+    // read-only telemetry, so it opts out of the platform gate and applies its
+    // own trust fence in `handle` (loopback, or a paired/authenticated browser).
+    // Earlier DSH versions ignore the field and only run `handle`'s fence.
+    auth: 'anonymous',
     handler: (req, res) => handle(ctx, req, res),
   }), 'hw-monitor: snapshot route')
 }

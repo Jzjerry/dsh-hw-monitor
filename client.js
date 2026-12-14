@@ -10,17 +10,23 @@ window.__ModuleLoader__.load({
       collapsed: 'dsh.hw-monitor.collapsed',
       position: 'dsh.hw-monitor.position',
       interval: 'dsh.hw-monitor.interval',
+      mode: 'dsh.hw-monitor.mode',
     }
     const INTERVALS = [1000, 2000, 5000]
     const DEFAULT_INTERVAL = 2000
     const HISTORY_LIMIT = 60
     const MARGIN = 8
 
+    /** Primary metrics the expanded panel can headline. */
+    const MODES = ['temp', 'usage', 'memory']
+    const DEFAULT_MODE = 'temp'
+
     const ZH = {
       title: '硬件监控',
       cpu: 'CPU',
       gpu: 'GPU',
       fan: '风扇',
+      temp: '温度',
       usage: '占用',
       memory: '内存',
       power: '功耗',
@@ -39,7 +45,7 @@ window.__ModuleLoader__.load({
       cpuFanMissing: 'CPU/机箱风扇未暴露',
       error: '部分数据不可用',
       loading: '正在读取硬件信息…',
-      tempHistory: 'CPU 与 GPU 温度历史',
+      mode: '主要显示指标',
       host: '主机',
     }
 
@@ -48,6 +54,7 @@ window.__ModuleLoader__.load({
       cpu: 'CPU',
       gpu: 'GPU',
       fan: 'Fan',
+      temp: 'Temp',
       usage: 'Load',
       memory: 'Memory',
       power: 'Power',
@@ -66,7 +73,7 @@ window.__ModuleLoader__.load({
       cpuFanMissing: 'CPU/chassis fan not exposed',
       error: 'Partial data unavailable',
       loading: 'Reading hardware…',
-      tempHistory: 'CPU and GPU temperature history',
+      mode: 'Primary metric',
       host: 'Host',
     }
 
@@ -120,6 +127,12 @@ window.__ModuleLoader__.load({
 .hwmon-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .hwmon-loading{padding:14px 2px;color:var(--dsw-alias-label-secondary);font-size:11px;text-align:center}
 .hwmon-error-text{padding:10px 2px;color:var(--dsw-alias-state-error-primary);font-size:11px}
+.hwmon-toolbar{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.hwmon-seg{display:flex;flex:none;gap:2px;padding:2px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2)}
+.hwmon-seg-btn{appearance:none;border:0;border-radius:calc(var(--dsw-radius-sm) - 1px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:10.5px;line-height:1.5;padding:1px 7px;cursor:pointer;transition:background .12s,color .12s}
+.hwmon-seg-btn:hover{color:var(--dsw-alias-label-primary)}
+.hwmon-seg-btn[data-active="true"]{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-brand-primary);font-weight:600}
+.hwmon-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 @media (prefers-reduced-motion:reduce){.hwmon-bar>i{transition:none}}
 `
 
@@ -136,6 +149,10 @@ window.__ModuleLoader__.load({
 
     function round(value) {
       return Math.round(value)
+    }
+
+    function round1(value) {
+      return Math.round(value * 10) / 10
     }
 
     function toneOf(value, warn, bad) {
@@ -155,6 +172,10 @@ window.__ModuleLoader__.load({
 
     function fmtPct(value) {
       return isNumber(value) ? `${round(value)}%` : '—'
+    }
+
+    function fmtPoint(value) {
+      return isNumber(value) ? String(round(value)) : '—'
     }
 
     function fmtW(value) {
@@ -204,6 +225,48 @@ window.__ModuleLoader__.load({
       return isNumber(value) ? Math.max(0, Math.min(100, value)) : 0
     }
 
+    /** GPU VRAM usage as a percentage of totalVRAM, or null. */
+    function gpuMemPctOf(gpu) {
+      if (gpu === null || gpu === undefined) return null
+      if (!isNumber(gpu.memUsedMiB) || !isNumber(gpu.memTotalMiB) || gpu.memTotalMiB <= 0) return null
+      return round1((gpu.memUsedMiB / gpu.memTotalMiB) * 100)
+    }
+
+    /**
+     * Headline value for one section under the selected primary metric.
+     * @param {string} mode - 'temp' | 'usage' | 'memory'.
+     * @param {object} source - temperature, utilization and memory readings.
+     * @returns {{text: string, unit: string, tone: string, fraction: number}}
+     */
+    function metricValue(mode, source) {
+      if (mode === 'usage') {
+        const value = source.usagePct
+        return {
+          text: fmtPoint(value),
+          unit: isNumber(value) ? '%' : '',
+          tone: toneOf(value, 70, 90),
+          fraction: clampPercent(value),
+        }
+      }
+      if (mode === 'memory') {
+        const value = source.memPct
+        return {
+          text: fmtPoint(value),
+          unit: isNumber(value) ? '%' : '',
+          tone: toneOf(value, 80, 95),
+          fraction: clampPercent(value),
+        }
+      }
+      const value = source.tempC
+      const cap = isNumber(source.critC) && source.critC > 0 ? source.critC : 100
+      return {
+        text: fmtTempValue(value),
+        unit: isNumber(value) ? '°C' : '',
+        tone: toneOf(value, source.warn, source.bad),
+        fraction: isNumber(value) ? clampPercent((value / cap) * 100) : 0,
+      }
+    }
+
     function shortText(value, limit) {
       if (typeof value !== 'string' || value === '') return ''
       return value.length > limit ? `${value.slice(0, limit - 1)}…` : value
@@ -246,6 +309,11 @@ window.__ModuleLoader__.load({
     function readInterval() {
       const value = readJson(STORE.interval, DEFAULT_INTERVAL)
       return INTERVALS.includes(value) ? value : DEFAULT_INTERVAL
+    }
+
+    function readMode() {
+      const value = readJson(STORE.mode, DEFAULT_MODE)
+      return MODES.includes(value) ? value : DEFAULT_MODE
     }
 
     function readPosition() {
@@ -313,8 +381,8 @@ window.__ModuleLoader__.load({
     }
 
     function Sparkline(props) {
-      const cpuPoints = sparkPoints(props.history.map((point) => point.cpu))
-      const gpuPoints = sparkPoints(props.history.map((point) => point.gpu))
+      const cpuPoints = sparkPoints(props.primary)
+      const gpuPoints = sparkPoints(props.secondary)
       return h('svg', {
         className: 'hwmon-spark',
         viewBox: '0 0 100 32',
@@ -344,6 +412,7 @@ window.__ModuleLoader__.load({
           const [history, setHistory] = React.useState([])
           const [collapsed, setCollapsed] = React.useState(() => readBool(STORE.collapsed, false))
           const [intervalMs, setIntervalMs] = React.useState(readInterval)
+          const [mode, setMode] = React.useState(readMode)
           const [refreshNonce, setRefreshNonce] = React.useState(0)
           const [position, setPosition] = React.useState(readPosition)
           const [dragging, setDragging] = React.useState(false)
@@ -393,10 +462,15 @@ window.__ModuleLoader__.load({
                   setSnapshot(data)
                   setError(null)
                   setHistory((previous) => {
+                    const firstGpu = Array.isArray(data.gpus) ? data.gpus[0] : undefined
                     const next = previous.concat({
                       sampledAt: data.sampledAt,
-                      cpu: isNumber(data.cpu?.packageTempC) ? data.cpu.packageTempC : null,
-                      gpu: isNumber(data.gpus?.[0]?.tempC) ? data.gpus[0].tempC : null,
+                      cpuTemp: isNumber(data.cpu?.packageTempC) ? data.cpu.packageTempC : null,
+                      gpuTemp: isNumber(firstGpu?.tempC) ? firstGpu.tempC : null,
+                      cpuUsage: isNumber(data.cpu?.usagePct) ? data.cpu.usagePct : null,
+                      gpuUsage: isNumber(firstGpu?.utilPct) ? firstGpu.utilPct : null,
+                      cpuMem: isNumber(data.cpu?.mem?.pct) ? data.cpu.mem.pct : null,
+                      gpuMem: gpuMemPctOf(firstGpu),
                     })
                     return next.length > HISTORY_LIMIT ? next.slice(next.length - HISTORY_LIMIT) : next
                   })
@@ -461,6 +535,12 @@ window.__ModuleLoader__.load({
             if (!INTERVALS.includes(next)) return
             setIntervalMs(next)
             writeJson(STORE.interval, next)
+          }
+
+          const changeMode = (next) => {
+            if (!MODES.includes(next)) return
+            setMode(next)
+            writeJson(STORE.mode, next)
           }
 
           const toggleCollapsed = () => {
@@ -555,10 +635,34 @@ window.__ModuleLoader__.load({
           const fans = Array.isArray(snapshot?.fans) ? snapshot.fans : []
           const otherTemps = Array.isArray(snapshot?.temps) ? snapshot.temps : []
           const hasMotherboardFan = snapshot?.hasMotherboardFan === true
-          const cpuTone = toneOf(cpu?.packageTempC, 75, 90)
-          const gpuTone = toneOf(gpu?.tempC, 75, 85)
           const status = error !== null ? 'bad' : snapshot !== null ? 'ok' : 'idle'
           const cpuCores = Array.isArray(cpu?.coreTemps) ? cpu.coreTemps : []
+
+          const cpuMetric = metricValue(mode, {
+            tempC: cpu?.packageTempC,
+            critC: cpu?.critTempC,
+            usagePct: cpu?.usagePct,
+            memPct: cpu?.mem?.pct,
+            warn: 75,
+            bad: 90,
+          })
+          const gpuMetric = gpu === null ? null : metricValue(mode, {
+            tempC: gpu.tempC,
+            critC: null,
+            usagePct: gpu.utilPct,
+            memPct: gpuMemPctOf(gpu),
+            warn: 75,
+            bad: 85,
+          })
+          const seriesKey = mode === 'usage'
+            ? { primary: 'cpuUsage', secondary: 'gpuUsage' }
+            : mode === 'memory'
+              ? { primary: 'cpuMem', secondary: 'gpuMem' }
+              : { primary: 'cpuTemp', secondary: 'gpuTemp' }
+          const metricShort = (metric) => {
+            if (metric === null || metric === undefined) return '—'
+            return metric.text === '—' ? '—' : `${metric.text}${metric.unit}`
+          }
 
           const fanText = fans.length === 0
             ? `${t('fan')} —`
@@ -568,10 +672,27 @@ window.__ModuleLoader__.load({
             ? `${snapshot.host.hostname} · ${snapshot.host.platform} ${snapshot.host.release}`
             : t('host')
 
+          const modeToolbar = h('div', { className: 'hwmon-toolbar', key: 'mode' },
+            h('div', {
+              className: 'hwmon-seg',
+              role: 'group',
+              'aria-label': t('mode'),
+              title: t('mode'),
+            }, MODES.map((id) => h('button', {
+              key: id,
+              type: 'button',
+              className: 'hwmon-seg-btn',
+              'data-active': mode === id ? 'true' : 'false',
+              'aria-pressed': mode === id,
+              onClick: () => changeMode(id),
+            }, t(id)))),
+          )
+
           let body = null
           if (!collapsed) {
             if (snapshot === null) {
               body = h('div', { className: 'hwmon-body' },
+                modeToolbar,
                 h('div', { className: error === null ? 'hwmon-loading' : 'hwmon-error-text' },
                   error === null ? t('loading') : `${t('error')}: ${error}`),
               )
@@ -583,12 +704,12 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'hwmon-model', title: cpu?.name ?? '' }, shortText(cpu?.name ?? '', 30)),
                   ),
                   h('div', { className: 'hwmon-temp-wrap' },
-                    h('span', { className: 'hwmon-temp', style: { color: TONE_COLOR[cpuTone] } }, fmtTempValue(cpu?.packageTempC)),
-                    h('span', { className: 'hwmon-unit' }, isNumber(cpu?.packageTempC) ? '°C' : ''),
+                    h('span', { className: 'hwmon-temp', style: { color: TONE_COLOR[cpuMetric.tone] } }, cpuMetric.text),
+                    h('span', { className: 'hwmon-unit' }, cpuMetric.unit),
                   ),
                 ),
                 h('div', { className: 'hwmon-bar' },
-                  h('i', { style: { width: `${clampPercent(cpu?.usagePct)}%` } }),
+                  h('i', { style: { width: `${cpuMetric.fraction}%` } }),
                 ),
                 h('div', { className: 'hwmon-meta' },
                   metaRow('cpu-usage', t('usage'), fmtPct(cpu?.usagePct)),
@@ -596,7 +717,9 @@ window.__ModuleLoader__.load({
                   metaRow('cpu-mem', t('memory'), isNumber(cpu?.mem?.pct) ? fmtPct(cpu.mem.pct) : '—', cpu?.mem ? `${fmtBytes(cpu.mem.usedBytes)} / ${fmtBytes(cpu.mem.totalBytes)}` : undefined),
                   metaRow('cpu-load', t('load'), isNumber(cpu?.load?.[0]) ? cpu.load[0].toFixed(2) : '—'),
                 ),
-                cpuCores.length === 0 ? null : h('div', { className: 'hwmon-cores' }, cpuCores.slice(0, 16).map((core, index) => coreCell(core, index))),
+                mode !== 'temp' || cpuCores.length === 0
+                  ? null
+                  : h('div', { className: 'hwmon-cores' }, cpuCores.slice(0, 16).map((core, index) => coreCell(core, index))),
               )
 
               let gpuSection
@@ -623,12 +746,12 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'hwmon-model', title: gpu.name }, shortText(gpu.name, 28)),
                     ),
                     h('div', { className: 'hwmon-temp-wrap' },
-                      h('span', { className: 'hwmon-temp', style: { color: TONE_COLOR[gpuTone] } }, fmtTempValue(gpu.tempC)),
-                      h('span', { className: 'hwmon-unit' }, isNumber(gpu.tempC) ? '°C' : ''),
+                      h('span', { className: 'hwmon-temp', style: { color: TONE_COLOR[gpuMetric.tone] } }, gpuMetric.text),
+                      h('span', { className: 'hwmon-unit' }, gpuMetric.unit),
                     ),
                   ),
                   h('div', { className: 'hwmon-bar' },
-                    h('i', { style: { width: `${clampPercent(gpu.utilPct)}%` } }),
+                    h('i', { style: { width: `${gpuMetric.fraction}%` } }),
                   ),
                   h('div', { className: 'hwmon-meta' },
                     metaRow('gpu-usage', t('usage'), fmtPct(gpu.utilPct)),
@@ -661,9 +784,15 @@ window.__ModuleLoader__.load({
               )
 
               body = h('div', { className: 'hwmon-body' },
+                modeToolbar,
                 cpuSection,
                 gpuSection,
-                h(Sparkline, { key: 'spark', history, label: t('tempHistory') }),
+                h(Sparkline, {
+                  key: 'spark',
+                  primary: history.map((point) => point[seriesKey.primary]),
+                  secondary: history.map((point) => point[seriesKey.secondary]),
+                  label: `${t('cpu')} / ${t('gpu')} ${t(mode)}`,
+                }),
                 foot,
               )
             }
@@ -685,7 +814,12 @@ window.__ModuleLoader__.load({
           },
             h('span', { className: 'hwmon-mark' }, markIcon()),
             h('span', { className: 'hwmon-title' }, t('title')),
-            collapsed ? h('span', { className: 'hwmon-summary' }, `${t('cpu')} ${fmtTemp(cpu?.packageTempC)} · ${t('gpu')} ${fmtTemp(gpu?.tempC)} · ${fmtPct(gpu?.fanPct)}`) : null,
+            collapsed
+              ? h('span', { className: 'hwmon-summary' },
+                mode === 'temp'
+                  ? `${t('cpu')} ${fmtTemp(cpu?.packageTempC)} · ${t('gpu')} ${fmtTemp(gpu?.tempC)} · ${fmtPct(gpu?.fanPct)}`
+                  : `${t('cpu')} ${metricShort(cpuMetric)} · ${t('gpu')} ${metricShort(gpuMetric)}`)
+              : null,
             h('span', { className: 'hwmon-spacer' }),
             h('span', { className: 'hwmon-live', 'data-state': status, 'aria-hidden': 'true' }),
             h('div', { className: 'hwmon-actions' },
